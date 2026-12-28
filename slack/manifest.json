@@ -1,0 +1,22 @@
+{
+  "display_information": {
+    "name": "Daily Triage",
+    "description": "Shows the messages waiting on you, on your own computer. It only reads."
+  },
+  "oauth_config": {
+    "scopes": {
+      "user": [
+        "im:read",
+        "im:history",
+        "mpim:read",
+        "mpim:history",
+        "users:read"
+      ]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

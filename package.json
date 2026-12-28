@@ -1,0 +1,19 @@
+{
+  "name": "daily-triage",
+  "version": "0.1.0",
+  "description": "What's waiting on you, in order. A local four-lane board that reads your ClickUp and Slack and can sort them with your own Claude key. Done and Undo change a task's status in ClickUp.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "demo": "node server.mjs --sample",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0"
+  },
+  "license": "MIT"
+}

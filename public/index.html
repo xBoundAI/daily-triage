@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="daily-triage-mode" content="sample">
+  <meta name="color-scheme" content="light dark">
+  <title>Daily Triage</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <img class="logo" src="logo.svg" alt="" width="32" height="32">
+    <span class="mark">Daily Triage</span>
+    <span id="when" class="when"></span>
+    <button id="copy-day" type="button">Copy my day</button>
+    <button id="refresh" type="button" hidden>Refresh</button>
+  </header>
+  <main>
+    <div id="alerts" role="status"></div>
+    <section class="top">
+      <div class="lead">
+        <h1>Only what needs you</h1>
+        <p id="count" class="count"></p>
+        <div id="banked" class="banked"></div>
+        <div id="first"></div>
+      </div>
+      <aside class="aside" aria-labelledby="aside-title">
+        <h2 id="aside-title"></h2>
+        <p id="aside-sub" class="sub"></p>
+        <ul id="aside-list" tabindex="0"></ul>
+      </aside>
+    </section>
+    <section id="lanes" class="lanes" aria-label="Your lanes"></section>
+    <details id="still" class="still" hidden>
+      <summary><span id="still-title" class="title"></span><span id="still-sub" class="sub"></span></summary>
+      <ul id="still-list"></ul>
+    </details>
+    <section id="cleared" class="cleared" aria-label="Cleared here" hidden></section>
+  </main>
+  <footer id="sources"></footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>Daily Triage needs JavaScript to draw the board.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
