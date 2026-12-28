@@ -136,7 +136,7 @@ function draftBox(card) {
     button.textContent = 'Writing';
     run(() => source.draft({ id: card.id })).finally(() => (button.textContent = 'Draft a reply'));
   };
-  return el('div', {}, button, el('p', { className: 'by', textContent: 'Sends only this task to Claude.' }));
+  return el('div', {}, button, el('p', { className: 'by', textContent: `Sends only this task to ${board.aiPlace}.` }));
 }
 
 function laterMenu(card) {
@@ -311,7 +311,7 @@ function draw(next) {
   const guide = el('a', { href: GMAIL_GUIDE, target: '_blank', rel: 'noopener noreferrer', textContent: 'How to add it' });
   $('sources').replaceChildren(
     ...(live
-      ? board.sources.map((s) => el('span', { className: s.ok ? 'ok' : s.ok === false ? 'bad' : 'off' }, `${s.name}: ${s.text}`))
+      ? board.sources.map((s) => el('span', { className: s.ok ? 'ok' : s.ok === false ? 'bad' : 'off' }, [`${s.name}: ${s.text}`, s.where].filter(Boolean).join(' ')))
       : [el('span', { className: 'off', textContent: 'No sources connected. This page has read nothing of yours, and forgets what you click when you reload.' })]),
     el('span', { className: 'off' }, 'Gmail: Not connected yet. ', guide),
   );

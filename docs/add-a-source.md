@@ -7,7 +7,7 @@ A source is anywhere work waits on you. ClickUp and Slack are the two that exist
 1. Read only, with the smallest access the service offers.
 2. It never sends anything. A draft is text to copy.
 3. If it did not report, the board says so. Throw a `SourceError` in plain words. If only part of it loaded, or you stopped at a limit, return a note.
-4. If strangers can write to it, each message goes to Claude in a request of its own.
+4. If strangers can write to it, each message goes to the AI in a request of its own.
 5. In the README, list it as not tested until someone has run it with a real account.
 
 ## How it plugs in
@@ -18,7 +18,7 @@ Write one file in `lib` with a function that returns `{ tasks, notes }`. Then ad
 {
   name: 'Slack',
   nouns: ['message waiting', 'messages waiting'],
-  together: false, // each card goes to Claude in its own request
+  together: false, // each card goes to the AI in its own request
   read: () => readSlack({ token, fetchImpl }),
 }
 ```
@@ -48,7 +48,7 @@ Gmail is not connected yet. These are the rules for whoever adds it, us included
 1. Use Google sign-in with the read-only scope, `gmail.readonly`. No app passwords, not even as a shortcut: one opens the whole mailbox, and many work accounts do not allow them.
 2. Each person makes their own Google Cloud project and sign-in. No shared one, and nothing goes through a server of ours.
 3. Show a thread only when the last message is from someone else and is addressed to you. Leave out newsletters and other bulk mail.
-4. One thread per request to Claude, with a limit per refresh that the board shows.
+4. One thread per request to the AI, with a limit per refresh that the board shows.
 5. Never send, label, archive or mark as read.
 6. If the sign-in has ended, say so on the board. Do not show an empty inbox.
 

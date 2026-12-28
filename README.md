@@ -76,9 +76,13 @@ To read the settings first, open `slack/manifest.json`.
 
 What it reads: up to 40 conversations, the last 14 days. It does not read private channels, or replies inside a thread. If it leaves conversations out, the board says so.
 
-## Add Claude (optional)
+## Add AI (optional)
 
-With a Claude key, Claude picks the lane and says why. Cards also get a Draft a reply button, which writes a message you can copy. This sends the text of your tasks, and of your waiting Slack messages if Slack is connected, to Anthropic. Use it only for work you are allowed to share.
+With an AI model, the AI picks the lane and says why. Cards also get a Draft a reply button, which writes a message you can copy. This sends the text of your tasks, and of your waiting Slack messages if Slack is connected, to the model you choose. Use it only for work you are allowed to share.
+
+The board says where your cards go, and names the model once it has answered. Use Claude or another model, not both. If both are filled in, nothing is sent to either.
+
+### Claude
 
 1. Install the one package it needs:
 
@@ -88,8 +92,33 @@ With a Claude key, Claude picks the lane and says why. Cards also get a Draft a 
 
 2. Create a key at [platform.claude.com](https://platform.claude.com). Use is billed to that account.
 3. In `.env`, paste it after `ANTHROPIC_API_KEY=`. To spend much less, change `DAILY_TRIAGE_MODEL` to `claude-haiku-5-5`.
-4. If your ClickUp token can see more than one workspace, put one in `CLICKUP_WORKSPACE_ID`. Until you do, nothing goes to Claude, and the board lists the numbers to pick from.
+4. If your ClickUp token can see more than one workspace, put one in `CLICKUP_WORKSPACE_ID`. Until you do, nothing goes to any AI, and the board lists the numbers to pick from.
 5. Run `npm start` again.
+
+### Another model, with your own key
+
+This works with services and programs that take OpenAI-format requests. There is nothing to install for it. In `.env`, leave `ANTHROPIC_API_KEY` blank and fill in:
+
+- `AI_URL`: the web address.
+- `AI_KEY`: your key for that service. It is sent to that address and nowhere else.
+- `AI_MODEL`: the model's name, copied from the service.
+
+Then do steps 4 and 5 above. These addresses come from each one's own guide. We have not tried them yet:
+
+| Service | `AI_URL` |
+| --- | --- |
+| [OpenAI](https://developers.openai.com/api/docs/models) | `https://api.openai.com/v1` |
+| [Google Gemini](https://aistudio.google.com/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| [OpenRouter](https://openrouter.ai/docs/api/reference/overview) | `https://openrouter.ai/api/v1` |
+| [Mistral](https://docs.mistral.ai/api/endpoint/chat) | `https://api.mistral.ai/v1` |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility), on your computer | `http://localhost:11434/v1` |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/chat-completions), on your computer | `http://localhost:1234/v1` |
+
+A model on your own computer usually needs no key, so leave `AI_KEY` blank. Your cards then go only to that program. If you pick a cloud model inside it, it sends them on. Addresses must start with `https`, except on this computer.
+
+Small models sort less well, and slow ones may not finish. A card too long for a model on your computer to read whole is not sent. Plain rules sort it, and the board says so.
+
+After two minutes the board stops waiting for any AI, Claude included. It shows what is done, sorts the rest by plain rules, and says so. Refresh carries on from there.
 
 Unchanged cards are not sent again that day while Daily Triage stays open.
 
@@ -105,6 +134,7 @@ Unchanged cards are not sent again that day while Daily Triage stays open.
 | ClickUp, wrong token | Tested. The board says the token was refused |
 | Claude, sorting and drafts | **Not tested yet with a real key.** Checked against a stand-in |
 | Claude, wrong key | Tested. Claude's refusal is reported |
+| Another AI model, sorting and drafts | **Not tested yet with a real model.** Checked against a stand-in |
 | Mac and Linux | Not tested yet |
 | Slack, direct and group messages | Tried on one real account: it connected, read the conversations and correctly found nothing waiting. **A waiting message showing up, or leaving after a reply, is not tested yet with a real account.** Checked against a stand-in |
 | Slack, mentions in public channels | **Not tested yet with a real account.** Checked against a stand-in |
@@ -118,9 +148,9 @@ A quiet board should mean a quiet day. So when Daily Triage misses something, th
 - If ClickUp or Slack does not answer, you see that at the top, and the other one still shows. If it answered earlier, you see that older list and its time. If it refuses your token, its old list is cleared.
 - If some Slack conversations fail to load, or there are too many to read, it says how many.
 - If comments fail to load, or there are too many tasks to read, it says so. Those tasks are marked "Comments not read". Set aside and Still real? each say how many of theirs were not read, because someone could be waiting there.
-- If Claude fails or skips a task, the task stays and plain rules sort it.
+- If the AI fails, is too slow, or skips a task, the task stays and plain rules sort it.
 - Past 500 open tasks in a workspace, it reads the 500 updated last and up to 500 due within 8 days of today, and says the rest are missing.
-- A task that is overdue, due within seven days, or marked high or urgent is never set aside unless you push it yourself, whatever Claude says. If it is more than a week late, not urgent and nobody is waiting, it is in Still real?, with its count always showing. If you push a late or urgent one, Set aside still shows that it is late or urgent.
+- A task that is overdue, due within seven days, or marked high or urgent is never set aside unless you push it yourself, whatever the AI says. If it is more than a week late, not urgent and nobody is waiting, it is in Still real?, with its count always showing. If you push a late or urgent one, Set aside still shows that it is late or urgent.
 - If the file with your banked time is damaged, it says so and leaves the file alone.
 
 ## Your data
@@ -128,20 +158,20 @@ A quiet board should mean a quiet day. So when Daily Triage misses something, th
 - Your tokens and key stay in `.env` on your computer. Git ignores that file.
 - Daily Triage reads from ClickUp, and sends it one kind of change: a new status for a task on your board, when you click Done or Undo. Your token itself can do more, so treat it like a password.
 - Daily Triage only reads from Slack. The token's permissions are read only too: your direct and group messages, and people's names. If you add mentions, it can also search every public channel in the workspace. Anyone who gets that token could read all of that, so treat it like a password.
-- Without a Claude key in `.env`, your tasks and messages go nowhere. A key set elsewhere on your computer is ignored.
-- With one, each task's id, name, description, status, priority, due date and creator go to Anthropic, with its latest three comments, their authors and dates. For Slack, each waiting message goes, with up to two before it, their authors and dates.
+- Without an AI in `.env`, your tasks and messages go nowhere. A key set elsewhere on your computer is ignored.
+- With one, each task's id, name, description, status, priority, due date and creator go to Anthropic, or to the address in `AI_URL`, with its latest three comments, their authors and dates. For Slack, each waiting message goes, with up to two before it, their authors and dates.
 - Daily Triage saves one file, `.data/daily-triage.json`, which Git ignores. For a cleared card it holds the card's id, lane, minutes, the date, when it last changed, and the two status names Undo needs. For a pushed card, the id and the date. No task or message text. Delete it to start from zero.
 - Your tasks and messages themselves are never saved. Close Daily Triage and its copy is gone.
 - The page answers only on your own computer, and other websites cannot read it. Other programs you run on that computer could, and could click Done. There is no tracking.
 
-Tasks and messages are written by other people, and someone could write one that tries to trick the AI. Claude has no tools here, so it can only choose lanes and write text. Each Slack message is sorted in a request of its own, so it cannot change any other card. It could still get its own card set aside, where you can see it. Each draft is written from one card alone. ClickUp tasks are sorted up to 25 together, so a trick in one could affect the lane or reason of another. It cannot set aside a task that is overdue, due within seven days, or marked high or urgent. Read a draft before you send it.
+Tasks and messages are written by other people, and someone could write one that tries to trick the AI. The AI has no tools here, so it can only choose lanes and write text. Each Slack message is sorted in a request of its own, so it cannot change any other card. It could still get its own card set aside, where you can see it. Each draft is written from one card alone. ClickUp tasks are sorted up to 25 together, so a trick in one could affect the lane or reason of another. It cannot set aside a task that is overdue, due within seven days, or marked high or urgent. Read a draft before you send it.
 
 ## Make it yours
 
 | To change | Edit |
 | --- | --- |
-| How Claude sorts | `prompts/sort.md` |
-| How Claude drafts | `prompts/draft.md` |
+| How the AI sorts | `prompts/sort.md` |
+| How the AI drafts | `prompts/draft.md` |
 | The minutes for each lane | `public/day.js` |
 | The lanes and the plain rules | `public/lanes.js` |
 | The look | `public/style.css` |

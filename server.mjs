@@ -56,7 +56,7 @@ export function createApp({ board = null } = {}) {
   const api = {
     'GET /api/board': () => board.read(),
     'POST /api/act': async (req) => board.act(await readJson(req)), // Done and Undo can change one task's status
-    'POST /api/draft': async (req) => board.draft(await readJson(req)), // sends one task to Claude
+    'POST /api/draft': async (req) => board.draft(await readJson(req)), // sends one task to your AI
   };
   return createServer(async (req, res) => {
     const send = (code, type, body) => res.writeHead(code, { ...HEADERS, 'Content-Type': type }).end(req.method === 'HEAD' ? undefined : body);
@@ -102,7 +102,7 @@ function openBrowser(url) {
 
 function main() {
   // Everything but PORT comes only from the .env file. A key set elsewhere on
-  // this computer is never picked up, so nothing goes to Claude unless you put a key in .env.
+  // this computer is never picked up, so nothing goes to an AI unless you set one in .env.
   const file = new URL('./.env', import.meta.url);
   const hasFile = existsSync(file);
   const settings = hasFile ? parseEnv(readFileSync(file, 'utf8')) : {};
@@ -118,6 +118,7 @@ function main() {
         workspaceId: env('CLICKUP_WORKSPACE_ID'),
         claudeKey: env('ANTHROPIC_API_KEY'),
         model: env('DAILY_TRIAGE_MODEL') || 'claude-opus-5-6',
+        ownAi: { url: env('AI_URL'), key: env('AI_KEY'), model: env('AI_MODEL') },
         maxAiTasks: limit(env('DAILY_TRIAGE_MAX_AI_TASKS'), 100),
         maxAiMessages: limit(env('DAILY_TRIAGE_MAX_AI_MESSAGES'), 20),
         doneCloses: env('DAILY_TRIAGE_DONE').toLowerCase() !== 'board',

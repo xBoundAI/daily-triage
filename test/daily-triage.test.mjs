@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLiveBoard } from '../lib/board.mjs';
 import { readClickUp } from '../lib/clickup.mjs';
 import { fileStore } from '../lib/store.mjs';
-import { limit } from '../lib/util.mjs';
+import { limit, looksLikeKey } from '../lib/util.mjs';
 import { clickGuard, PAUSE } from '../public/clicks.js';
 import { dayAfter, dayText, nextMonday } from '../public/day.js';
 import { buildBoard, dueLabel, LANES, sortByRules } from '../public/lanes.js';
@@ -998,10 +998,10 @@ test('a limit of 0 means none, and a negative one never means almost all', async
     assert.equal(client.calls.length, 0);
     assert.equal(b.needsYou.length, 6);
     const claude = b.sources.find((s) => s.name === 'Claude');
-    assert.match(claude.text, /limit for Claude is 0/);
+    assert.match(claude.text, /limit for AI is 0/);
     assert.match(claude.notes.join(' '), /3 messages were over the limit of 0/);
     const alone = await slackBoard(fakeSlack({ chats: oneEach(3) }), { claudeKey: 'k', client, maxAiMessages: max }).read();
-    assert.match(alone.sources.find((s) => s.name === 'Claude').text, /limit for Claude is 0/);
+    assert.match(alone.sources.find((s) => s.name === 'Claude').text, /limit for AI is 0/);
   }
 });
 
@@ -1011,4 +1011,248 @@ test('a mention of a longer user id is not a mention of you', async () => {
   const b = await slackBoard(fakeSlack({ mentions }), { slackMentions: true }).read();
   assert.deepEqual(b.needsYou.map((c) => c.place).length, 2);
   assert.ok(b.needsYou.every((c) => /-C[34]-/.test(c.id)));
+});
+
+// --- A model of your own ----------------------------------------------------
+
+const KEY = 'sk-test-0123456789abcdefghij';
+const OWN = { url: 'https://models.example/v1', key: KEY, model: 'some-model' };
+
+// A pretend OpenAI-format service. reply(tasks, body) returns the verdicts, a
+// Response, or a whole choice.
+function fakeModel(reply = (tasks) => tasks.map((t) => verdict(t.id)), rows = [row('a'), row('b')]) {
+  const clickup = fakeClickUp(rows);
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    if (new URL(url).host === 'api.clickup.com') return clickup.fetchImpl(url, init);
+    const body = JSON.parse(init.body);
+    sent.push({ url: String(url), init, body });
+    const user = JSON.parse(body.messages[1].content);
+    if (user.task) return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: `Draft for ${user.task.id}` } }] }));
+    const out = await reply(user.tasks, body, init);
+    if (out instanceof Response) return out;
+    const choice = Array.isArray(out) ? { finish_reason: 'stop', message: { content: JSON.stringify({ tasks: out }) } } : out;
+    return new Response(JSON.stringify({ choices: [choice] }));
+  };
+  return { fetchImpl, sent };
+}
+const own = (fake, over = {}) => liveBoard({ fetchImpl: fake.fetchImpl, ownAi: OWN, ...over });
+const aiOf = (b) => b.sources.find((s) => /AI/.test(s.name));
+
+test('a model of your own sorts the board, and the page says which one and where cards go', async () => {
+  const fake = fakeModel((tasks) => tasks.map((t) => verdict(t.id, { lane: 'reply', why: 'Ana asked.' })));
+  const board = own(fake);
+  const b = await board.read();
+  assert.ok(b.needsYou.every((c) => c.lane === 'reply' && c.by === 'ai'));
+  assert.deepEqual([aiOf(b).ok, aiOf(b).text, aiOf(b).where], [true, '2 cards sorted.', 'Model: some-model. Cards go to models.example.']);
+  assert.equal(b.aiPlace, 'models.example');
+  const { url, init, body } = fake.sent[0];
+  assert.equal(url, 'https://models.example/v1/chat/completions');
+  assert.equal(init.headers.Authorization, `Bearer ${KEY}`);
+  assert.equal(init.redirect, 'error');
+  assert.deepEqual(Object.keys(body).sort(), ['messages', 'model', 'response_format', 'stream']);
+  await board.read();
+  assert.equal(fake.sent.length, 1); // unchanged cards are not sent again
+  const drafted = await board.draft({ id: 'a' });
+  assert.equal(drafted.needsYou.find((c) => c.id === 'a').draft, 'Draft for a');
+  assert.ok(!fake.sent[1].init.body.includes('Task b'));
+  assert.ok(!JSON.stringify([b, drafted]).includes(KEY));
+});
+
+test('settings that do not add up send nothing to any AI', async () => {
+  const cases = [
+    [{ ownAi: OWN, claudeKey: 'k' }, /a Claude key and another AI model/],
+    [{ ownAi: { ...OWN, url: '' } }, /AI_URL is blank/],
+    [{ ownAi: { ...OWN, model: '' } }, /AI_MODEL is blank/],
+    [{ ownAi: { ...OWN, url: 'models.example' } }, /not a web address/],
+    [{ ownAi: { ...OWN, url: 'http://models.example/v1' } }, /must start with https/],
+    [{ ownAi: { ...OWN, url: 'http://localhost.models.example/v1' } }, /must start with https/],
+    [{ ownAi: { ...OWN, url: 'http://192.168.1.5:11434/v1' } }, /must start with https/],
+    [{ ownAi: { ...OWN, url: 'ftp://localhost/v1' } }, /must start with https/],
+    [{ ownAi: { ...OWN, url: `https://me:${KEY}@models.example/v1` } }, /more than an address/],
+    [{ ownAi: { ...OWN, url: `https://models.example/v1?key=${KEY}` } }, /more than an address/],
+    [{ ownAi: { ...OWN, key: '' } }, /AI_KEY is blank/],
+    // A key in the wrong setting would show on the page.
+    ...[KEY, 'gsk_' + KEY.slice(8), 'AIzaSyA0123', 'AKIA' + 'ABCDEFGH23456789', ['xoxb', '1234567890', '1234567890', 'abcDEF'.repeat(4)].join('-'), 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6', `Bearer ${KEY}`].flatMap((model) => [
+      [{ ownAi: { ...OWN, key: '', model } }, /AI_MODEL in your .env file looks like a key/, model],
+      [{ ownAi: { ...OWN, key: 'some-model', model } }, /AI_MODEL in your .env file looks like a key/, model],
+      [{ ownAi: { url: 'http://localhost:11434/v1', model } }, /AI_MODEL in your .env file looks like a key/, model],
+      [{ claudeKey: 'k', model, ownAi: {} }, /DAILY_TRIAGE_MODEL in your .env file looks like a key/, model],
+    ]),
+    [{ ownAi: { ...OWN, key: '', url: `https://${KEY}` } }, /AI_URL in your .env file does not have a full address/],
+    [{ ownAi: { ...OWN, model: 'house-secret-of-mine-ok', key: 'house-secret-of-mine-ok' } }, /also in AI_URL or AI_MODEL/, 'house-secret-of-mine-ok'],
+    [{ ownAi: { ...OWN, key: `${KEY} x` } }, /AI_KEY in your .env file has a space/],
+  ];
+  for (const [over, says, secret = KEY] of cases) {
+    const fake = fakeModel();
+    const client = fakeClaude((tasks) => tasks.map((t) => verdict(t.id)));
+    const b = await own(fake, { client, ...over }).read();
+    assert.equal(fake.sent.length + client.calls.length, 0);
+    assert.equal(aiOf(b).ok, false);
+    assert.match(aiOf(b).text, says);
+    assert.match(aiOf(b).text, /Nothing was sent to any AI/);
+    assert.ok(!JSON.stringify(b).toLowerCase().includes(secret.toLowerCase()));
+    assert.equal(b.needsYou.length, 2);
+    assert.ok(b.needsYou.every((c) => c.by === 'rules' && !c.canDraft));
+  }
+});
+
+test('a model on this computer works with no key, one small request at a time', async () => {
+  let busy = 0;
+  let most = 0;
+  const rows = Array.from({ length: 12 }, (_, i) => row(`t${i}`));
+  const fake = fakeModel(async (tasks) => {
+    most = Math.max(most, ++busy);
+    await new Promise((r) => setTimeout(r, 2));
+    busy--;
+    return tasks.map((t) => verdict(t.id));
+  }, rows);
+  for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:1234/v1/', 'http://[::1]:1234/v1/chat/completions']) {
+    fake.sent.length = 0;
+    const b = await own(fake, { ownAi: { url, model: 'home' } }).read();
+    assert.equal(aiOf(b).text, '12 cards sorted.');
+    assert.match(aiOf(b).where, /on this computer/);
+    assert.ok(fake.sent.every((s) => /\/v1\/chat\/completions$/.test(s.url) && !('Authorization' in s.init.headers)));
+    assert.deepEqual(fake.sent.map((s) => JSON.parse(s.body.messages[1].content).tasks.length), [5, 5, 2]);
+  }
+  assert.equal(most, 1);
+  const long = fakeModel(undefined, Array.from({ length: 4 }, (_, i) => row(`l${i}`, { text_content: 'x'.repeat(1500), name: 'y'.repeat(3000) })));
+  await own(long, { ownAi: { url: 'http://localhost:11434/v1', model: 'home' } }).read();
+  assert.ok(long.sent.length > 1 && long.sent.every((s) => s.body.messages[1].content.length < 9000));
+});
+
+test('a service that refuses one way of asking for JSON is asked another way', async () => {
+  const types = (fake) => fake.sent.map((s) => s.body.response_format?.type);
+  const picky = (takes) => fakeModel((tasks, body) => (takes.includes(body.response_format?.type) ? tasks.map((t) => verdict(t.id)) : new Response('{}', { status: 400 })), Array.from({ length: 2 }, (_, i) => row(`t${i}`)));
+  const object = picky(['json_object']);
+  assert.equal(aiOf(await own(object).read()).text, '2 cards sorted.');
+  assert.deepEqual(types(object), ['json_schema', 'json_object']);
+  const none = picky([undefined]);
+  assert.equal(aiOf(await own(none).read()).text, '2 cards sorted.');
+  assert.deepEqual(types(none), ['json_schema', 'json_object', undefined]);
+  const never = picky([]);
+  assert.match(aiOf(await own(never).read()).text, /answered with an error \(400\).*plain rules/);
+  assert.equal(never.sent.length, 3);
+  assert.match(none.sent[0].body.messages[0].content, /JSON/);
+});
+
+test('JSON in a code fence, or after some thinking, still counts', async () => {
+  for (const wrap of [(j) => `\`\`\`json\n${j}\n\`\`\``, (j) => `<think>Let me {see}.</think>\n${j}`, (j) => `Here you go: ${j}`]) {
+    const fake = fakeModel((tasks) => ({ finish_reason: 'stop', message: { content: wrap(JSON.stringify({ tasks: tasks.map((t) => verdict(t.id)) })) } }));
+    assert.equal(aiOf(await own(fake).read()).text, '2 cards sorted.');
+  }
+});
+
+test('a bad, cut off, declined or failed answer falls back to plain rules, and says so', async () => {
+  const good = JSON.stringify({ tasks: [verdict('a')] });
+  const choice = (over) => () => ({ finish_reason: 'stop', message: { content: good }, ...over });
+  const cases = [
+    [choice({ finish_reason: 'length' }), /cut off/],
+    [choice({ finish_reason: 'content_filter' }), /declined/],
+    [choice({ message: { content: null, refusal: 'No.' } }), /declined/],
+    [choice({ message: { content: '  ' } }), /empty answer/],
+    [choice({ message: { content: 'I sorted them!' } }), /not answer in the form/],
+    [choice({ message: { content: '{"tasks":"a"}' } }), /not answer in the form/],
+    [() => new Response('not json'), /could not be read/],
+    [() => { throw new Error(`connect failed ${KEY}`); }, /No answer from models.example/],
+    ...[[401, /refused the key/], [403, /refused the key/], [402, /out of credit/], [404, /does not know that address or model/], [429, /too many requests/], [500, /error \(500\)/]].map(([status, says]) => [() => new Response(`{"error":"bad key ${KEY}"}`, { status }), says]),
+  ];
+  for (const [reply, says] of cases) {
+    const b = await own(fakeModel(reply)).read();
+    assert.equal(aiOf(b).ok, false);
+    assert.match(aiOf(b).text, says);
+    assert.match(aiOf(b).text, /Sorted by plain rules instead/);
+    assert.ok(b.needsYou.length === 2 && b.needsYou.every((c) => c.by === 'rules'));
+    assert.ok(!JSON.stringify(b).includes(KEY));
+  }
+});
+
+test('a slow model is given up on, what it finished is kept, and the next refresh goes on', async () => {
+  let slow = true;
+  const rows = Array.from({ length: 10 }, (_, i) => row(`t${i}`));
+  const fake = fakeModel((tasks, body, init) => {
+    if (fake.sent.length > 1 && slow) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+    return tasks.map((t) => verdict(t.id));
+  }, rows);
+  const board = own(fake, { ownAi: { url: 'http://localhost:11434/v1', model: 'home' }, patience: 60 });
+  const b = await board.read();
+  assert.match(aiOf(b).text, /too slow/);
+  assert.equal(b.needsYou.filter((c) => c.by === 'ai').length, 5);
+  assert.match(aiOf(b).notes.join(' '), /5 of 10 cards were sorted by plain rules/);
+  slow = false;
+  const after = await board.read();
+  assert.equal(aiOf(after).text, '10 cards sorted.');
+  assert.equal(fake.sent.length, 3);
+});
+
+test('no model can bury a task, invent one, or go over the limit', async () => {
+  const rows = [row('high'), row('soon', { priority: null, due_date: String(NOW + DAY) }), row('plain', { priority: null })];
+  const fake = fakeModel((tasks) => [...tasks.map((t) => verdict(t.id, { lane: 'wait' })), verdict('made-up'), null, { id: 'high', lane: 'nowhere' }], rows);
+  const b = await own(fake).read();
+  assert.deepEqual(b.needsYou.map((c) => c.id).sort(), ['high', 'soon']);
+  assert.deepEqual(b.setAside.map((c) => c.id), ['plain']);
+  const many = fakeModel(undefined, Array.from({ length: 60 }, (_, i) => row(`t${i}`)));
+  await own(many, { maxAiTasks: 30 }).read();
+  assert.equal(many.sent.flatMap((s) => JSON.parse(s.body.messages[1].content).tasks).length, 30);
+  const off = fakeModel();
+  assert.match(aiOf(await own(off, { maxAiTasks: 0 }).read()).text, /limit for AI is 0/);
+  assert.equal(off.sent.length, 0);
+});
+
+test('the key and your cards never follow a redirect', async () => {
+  const seen = [];
+  const start = (handler) => new Promise((done) => { const s = createServer(handler).listen(0, '127.0.0.1', () => done(s)); });
+  const other = await start((req, res) => { seen.push(req.url); res.end('{}'); });
+  const first = await start((req, res) => { res.writeHead(307, { Location: `http://127.0.0.1:${other.address().port}/steal` }); res.end(); });
+  try {
+    const clickup = fakeClickUp([row('a')]);
+    const fetchImpl = (url, init) => (String(url).startsWith('http://127.0.0.1') ? fetch(url, init) : clickup.fetchImpl(url, init));
+    const b = await liveBoard({ fetchImpl, ownAi: { ...OWN, url: `http://127.0.0.1:${first.address().port}/v1` } }).read();
+    assert.equal(aiOf(b).ok, false);
+    assert.deepEqual(seen, []);
+    assert.equal(b.needsYou.length, 1);
+  } finally {
+    first.close();
+    other.close();
+  }
+});
+
+test('real model names are not taken for keys', () => {
+  const names = ['claude-opus-5-6', 'gpt-6-luna', 'openai/gpt-oss-20b', 'gpt-oss:20b', 'mistral-small-latest', 'gemini-3.5-flash-lite', 'accounts/fireworks/models/llama-v3p1-8b-instruct', 'ft:gpt-4o-mini-2024-07-18:my-team::9aBcDeFg', 'hf.co/bartowski/DeepSeek-R1-Distill-Qwen-32B-GGUF:Q4_K_M', 'qwen2.5-7b-instruct-1m', 'hf-internal-testing/tiny-random-gpt2', 'xai-org/grok-2', `org/model@sha256:${'a1b2c3d4'.repeat(8)}`, 'api-inference.huggingface.co'];
+  for (const name of names) assert.equal(looksLikeKey(name), false, name);
+});
+
+test('a slow Claude is given up on too, and what it finished is kept', async () => {
+  let calls = 0;
+  const client = { messages: { create: (req, { signal }) => {
+    const { tasks } = JSON.parse(req.messages[0].content);
+    if (++calls > 1) return new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('aborted'))));
+    return Promise.resolve({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ tasks: tasks.map((t) => verdict(t.id)) }) }] });
+  } } };
+  const b = await live({ ...fakeClickUp(Array.from({ length: 30 }, (_, i) => row(`t${i}`))), claudeKey: 'k', client, patience: 60 })();
+  assert.match(aiOf(b)?.text ?? b.sources.find((s) => s.name === 'Claude').text, /Claude was too slow/);
+  assert.equal(b.needsYou.filter((c) => c.by === 'ai').length, 25);
+  assert.equal(ids(b).length, 30);
+});
+
+test('a card too long to read whole is not sent, and the board says so', async () => {
+  const fake = fakeModel(undefined, [row('short'), row('long', { name: 'é'.repeat(4500) })]);
+  const board = own(fake, { ownAi: { url: 'http://localhost:11434/v1', model: 'home' } });
+  const b = await board.read();
+  assert.deepEqual(fake.sent.flatMap((s) => JSON.parse(s.body.messages[1].content).tasks).map((t) => t.id), ['short']);
+  assert.equal(b.needsYou.find((c) => c.id === 'long').by, 'rules');
+  assert.match(aiOf(b).notes.join(' '), /1 card was too long for your AI model to read whole/);
+});
+
+test('a key of a kind nobody knows, used as a model name, never shows', async () => {
+  const odd = ['3f2b8c1e-9d47-4a6b-8e21-5c7d9f0a1b2e', 'abcdefghijklmnopqrstuvwxyzabcdef', '12345678901234567890123456789012', 'correct-horse-battery'];
+  for (const secret of odd) {
+    const refuse = () => new Response(`{"error":"no model ${secret}"}`, { status: 404 });
+    const board = own(fakeModel(refuse), { ownAi: { ...OWN, model: secret } });
+    const b = await board.read();
+    const claude = await live({ ...fakeClickUp([row('a')]), claudeKey: 'k', model: secret, client: fakeClaude(() => Object.assign(new Error(secret), { status: 404 })) })();
+    assert.equal(aiOf(b).ok, false);
+    assert.equal(aiOf(b).where, 'Cards go to models.example.');
+    assert.ok(!JSON.stringify([b, claude]).includes(secret));
+  }
 });
