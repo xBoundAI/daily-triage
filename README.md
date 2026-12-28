@@ -103,7 +103,7 @@ This works with services and programs that take OpenAI-format requests. There is
 - `AI_KEY`: your key for that service. It is sent to that address and nowhere else.
 - `AI_MODEL`: the model's name, copied from the service.
 
-Then do steps 4 and 5 above. These addresses come from each one's own guide. We have not tried them yet:
+Then do steps 4 and 5 above. These addresses come from each one's own guide. We have tried OpenRouter. We have not tried the others yet:
 
 | Service | `AI_URL` |
 | --- | --- |
@@ -134,7 +134,9 @@ Unchanged cards are not sent again that day while Daily Triage stays open.
 | ClickUp, wrong token | Tested. The board says the token was refused |
 | Claude, sorting and drafts | **Not tested yet with a real key.** Checked against a stand-in |
 | Claude, wrong key | Tested. Claude's refusal is reported |
-| Another AI model, sorting and drafts | **Not tested yet with a real model.** Checked against a stand-in |
+| Another AI model, sorting and drafts | Tried on one real account, through OpenRouter with the model `openrouter/free`. It sorted 6 of 6 made-up cards in 37 seconds and wrote one draft. **Other services, and models on your own computer, are not tested yet** |
+| Another AI model, wrong key | Tested with OpenRouter. The board says the key was refused |
+| Another AI model, too busy to answer | Seen with one free model on OpenRouter, `z-ai/glm-5.3:free`. Plain rules sorted the cards, and the board said so |
 | Mac and Linux | Not tested yet |
 | Slack, direct and group messages | Tried on one real account: it connected, read the conversations and correctly found nothing waiting. **A waiting message showing up, or leaving after a reply, is not tested yet with a real account.** Checked against a stand-in |
 | Slack, mentions in public channels | **Not tested yet with a real account.** Checked against a stand-in |
