@@ -70,11 +70,15 @@ This shows direct messages and group messages where someone else wrote last. Dai
 3. In the app's settings, open OAuth & Permissions and copy the User OAuth Token. It starts with `xoxp-`.
 4. In `.env`, paste it after `SLACK_TOKEN=`, save, and run `npm start` again. No `.env` yet? Do step 1 of See your own work first. If your `.env` has no `SLACK_TOKEN=` line, add one at the end.
 
-To read the settings first, open `slack/manifest.json`.
+To read the settings first, open `slack/manifest.json`. The other two links are `slack/manifest-with-mentions.json` and `slack/manifest-with-channels.json`.
 
 **Mentions in public channels** are separate, because they need more access: the token can then search every public channel in the workspace. To add them, use [this link](https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Daily%20Triage%22%2C%22description%22%3A%22Shows%20the%20messages%20waiting%20on%20you%2C%20on%20your%20own%20computer.%20It%20only%20reads.%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22im%3Aread%22%2C%22im%3Ahistory%22%2C%22mpim%3Aread%22%2C%22mpim%3Ahistory%22%2C%22users%3Aread%22%2C%22search%3Aread.public%22%5D%7D%7D%2C%22settings%22%3A%7B%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D) in step 1 instead, and put `yes` after `DAILY_TRIAGE_SLACK_MENTIONS=`.
 
-What it reads: up to 40 conversations, the last 14 days. It does not read private channels, or replies inside a thread. If it leaves conversations out, the board says so.
+**Channels you name, private ones included**, need the third link. Use [this link](https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Daily%20Triage%22%2C%22description%22%3A%22Shows%20the%20messages%20waiting%20on%20you%2C%20on%20your%20own%20computer.%20It%20only%20reads.%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22im%3Aread%22%2C%22im%3Ahistory%22%2C%22mpim%3Aread%22%2C%22mpim%3Ahistory%22%2C%22users%3Aread%22%2C%22channels%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Aread%22%2C%22groups%3Ahistory%22%5D%7D%7D%2C%22settings%22%3A%7B%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D) in step 1 instead, and list the channels after `SLACK_CHANNELS=`, by name or id, split by commas: `team-ops, deals`. When someone else has posted in one since your last post there, it gets one card, and a post that mentions you comes first. Bots are left out. To count a bot in a channel, name that channel after `SLACK_BOT_CHANNELS=` too. **If your own agents or automations post in a channel, even under your name, put it in `SLACK_BOT_CHANNELS=`:** there every app post counts, and only a post you typed clears it. If a name is not found, or a channel cannot be read, the board says so.
+
+**This lets the token read every channel you are in, private ones too.** Daily Triage only reads the ones you name, but anyone who gets the token could read them all. The third link does not include mentions. For both, add `search:read.public` under User Token Scopes in the app's OAuth & Permissions page.
+
+What it reads: up to 40 conversations, the last 14 days. Named channels are read first, and count inside those 40. In a named channel it reads replies in up to 10 threads that you started, joined, or that mention you, and says how many it skipped. It does not read replies in other threads, or channels you did not name. If it leaves conversations out, the board says so.
 
 ## Add AI (optional)
 
@@ -140,6 +144,7 @@ Unchanged cards are not sent again that day while Daily Triage stays open.
 | Mac and Linux | Not tested yet |
 | Slack, direct and group messages | Tried on one real account: it connected, read the conversations and correctly found nothing waiting. **A waiting message showing up, or leaving after a reply, is not tested yet with a real account.** Checked against a stand-in |
 | Slack, mentions in public channels | **Not tested yet with a real account.** Checked against a stand-in |
+| Slack, channels you name, private ones included | Tried on one real account, with private channels: posts from apps showed as cards, and a card left when the owner typed in that channel. **A post from another person showing up is not tested yet with a real account.** Checked against a stand-in |
 | Gmail | Not connected yet. [The rules for adding it](docs/add-a-source.md#gmail) |
 | Calendars | Not included |
 
@@ -159,7 +164,7 @@ A quiet board should mean a quiet day. So when Daily Triage misses something, th
 
 - Your tokens and key stay in `.env` on your computer. Git ignores that file.
 - Daily Triage reads from ClickUp, and sends it one kind of change: a new status for a task on your board, when you click Done or Undo. Your token itself can do more, so treat it like a password.
-- Daily Triage only reads from Slack. The token's permissions are read only too: your direct and group messages, and people's names. If you add mentions, it can also search every public channel in the workspace. Anyone who gets that token could read all of that, so treat it like a password.
+- Daily Triage only reads from Slack. The token's permissions are read only too: your direct and group messages, and people's names. If you add mentions, it can also search every public channel in the workspace. If you add named channels, it can read every channel you are in, private ones too. Anyone who gets that token could read all of that, so treat it like a password.
 - Without an AI in `.env`, your tasks and messages go nowhere. A key set elsewhere on your computer is ignored.
 - With one, each task's id, name, description, status, priority, due date and creator go to Anthropic, or to the address in `AI_URL`, with its latest three comments, their authors and dates. For Slack, each waiting message goes, with up to two before it, their authors and dates.
 - Daily Triage saves one file, `.data/daily-triage.json`, which Git ignores. For a cleared card it holds the card's id, lane, minutes, the date, when it last changed, and the two status names Undo needs. For a pushed card, the id and the date. No task or message text. Delete it to start from zero.

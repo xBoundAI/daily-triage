@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLiveBoard } from '../lib/board.mjs';
 import { readClickUp } from '../lib/clickup.mjs';
+import { channelList } from '../lib/slack.mjs';
 import { fileStore } from '../lib/store.mjs';
 import { limit, looksLikeKey } from '../lib/util.mjs';
 import { clickGuard, PAUSE } from '../public/clicks.js';
@@ -692,7 +693,8 @@ const ts = (minutesAgo) => ((NOW - minutesAgo * 60_000) / 1000).toFixed(6);
 const said = (user, minutesAgo, text, more = {}) => ({ type: 'message', user, ts: ts(minutesAgo), text, ...more });
 
 // A pretend Slack. chats is { channel id: messages }.
-function fakeSlack({ chats = {}, fail = {}, mentions = [], mine = [] } = {}) {
+// channels is { id: { name, messages, replies: { thread ts: messages } } }.
+function fakeSlack({ chats = {}, channels = {}, fail = {}, mentions = [], mine = [] } = {}) {
   const calls = [];
   const J = (v) => new Response(JSON.stringify(v), { status: 200 });
   const fetchImpl = async (url, init) => {
@@ -703,8 +705,21 @@ function fakeSlack({ chats = {}, fail = {}, mentions = [], mine = [] } = {}) {
     const error = fail[args.channel] ?? fail[method];
     if (error) return J({ ok: false, error });
     if (method === 'auth.test') return J({ ok: true, user_id: 'UME', url: 'https://studio.slack.com/' });
+    if (method === 'users.conversations' && args.types.includes('public_channel')) {
+      if (fail['channel-list']) return J({ ok: false, error: fail['channel-list'] });
+      return J({ ok: true, channels: Object.entries(channels).map(([id, c]) => ({ id, name: c.name, is_private: id.startsWith('G') })) });
+    }
     if (method === 'users.conversations') return J({ ok: true, channels: Object.keys(chats).map((id) => (id.startsWith('G') ? { id, is_mpim: true } : { id, is_im: true, user: `U${id}` })) });
-    if (method === 'conversations.history') return J({ ok: true, messages: chats[args.channel] });
+    if (method === 'conversations.history') return J({ ok: true, messages: chats[args.channel] ?? channels[args.channel]?.messages });
+    if (method === 'conversations.replies') {
+      // Oldest first, in pages, as Slack sends them. 'missing' is an answer with no list.
+      const all = channels[args.channel]?.replies?.[args.ts] ?? [];
+      if (all === 'missing') return J({ ok: true });
+      const from = Number(args.cursor || 0);
+      const to = from + Number(args.limit || 1000);
+      const more = to < all.length;
+      return J({ ok: true, messages: all.slice(from, to), has_more: more, ...(more && { response_metadata: { next_cursor: String(to) } }) });
+    }
     if (method === 'users.info') return J({ ok: true, user: { profile: { display_name: `Name ${args.user}` } } });
     if (method === 'assistant.search.context') return J({ ok: true, results: { messages: args.query.startsWith('from:') ? mine : mentions } });
     throw new Error(`unexpected ${method}`);
@@ -712,6 +727,7 @@ function fakeSlack({ chats = {}, fail = {}, mentions = [], mine = [] } = {}) {
   return { fetchImpl, calls, chats, fail };
 }
 const slackBoard = (fake, over = {}) => createLiveBoard({ slackToken: 'xoxp-test', model: 'm', fetchImpl: fake.fetchImpl, clock: () => NOW, ...over });
+const SLACK_MANIFESTS = ['manifest.json', 'manifest-with-mentions.json', 'manifest-with-channels.json'];
 const oneEach = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`D${i}`, [said(`UD${i}`, 10 + i, `hello ${i}?`)]]));
 
 test('Slack shows a message only when someone else wrote last', async () => {
@@ -744,19 +760,25 @@ test('Slack is only ever read, and search stays off unless you ask for it', asyn
   await board.act({ id: 'slack-D0', action: 'undo' });
   assert.deepEqual([...new Set(fake.calls.map((c) => c.method))].sort(), ['auth.test', 'conversations.history', 'users.conversations', 'users.info']);
   assert.ok(fake.calls.every((c) => c.origin === 'https://slack.com' && c.auth === 'Bearer xoxp-test' && c.redirect === 'error'));
-  const manifests = ['manifest.json', 'manifest-with-mentions.json'].map((f) => JSON.parse(readFileSync(new URL(`../slack/${f}`, import.meta.url), 'utf8')));
+  const manifests = SLACK_MANIFESTS.map((f) => JSON.parse(readFileSync(new URL(`../slack/${f}`, import.meta.url), 'utf8')));
   for (const m of manifests) {
     assert.deepEqual(Object.keys(m.oauth_config.scopes), ['user']);
     assert.ok(m.oauth_config.scopes.user.every((s) => /:(read|history|read\.public)$/.test(s)));
   }
   assert.ok(!JSON.stringify(manifests[0]).includes('search'));
+  assert.ok(!JSON.stringify(manifests[2]).includes('search'));
+  // The first two links stay as they were: channel access only in the third.
+  for (const m of manifests.slice(0, 2)) assert.ok(!m.oauth_config.scopes.user.some((s) => /^(channels|groups):/.test(s)));
+  assert.deepEqual(manifests[2].oauth_config.scopes.user.filter((s) => /^(channels|groups):/.test(s)), ['channels:read', 'channels:history', 'groups:read', 'groups:history']);
 });
 
 test('the Slack links in the README match the manifest files', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const links = [...readme.matchAll(/https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=([^)\s]+)/g)].map((m) => JSON.parse(decodeURIComponent(m[1])));
-  const files = ['manifest.json', 'manifest-with-mentions.json'].map((f) => JSON.parse(readFileSync(new URL(`../slack/${f}`, import.meta.url), 'utf8')));
+  const files = SLACK_MANIFESTS.map((f) => JSON.parse(readFileSync(new URL(`../slack/${f}`, import.meta.url), 'utf8')));
   assert.deepEqual(links, files);
+  // Said plainly, next to the link that grants it.
+  assert.match(readme, /This lets the token read every channel you are in, private ones too\./);
 });
 
 test('a cleared Slack card comes back when a new message arrives', async () => {
@@ -824,6 +846,151 @@ test('Slack conversations that do not load are counted, and none loading is a fa
   assert.match(many.sources.find((s) => s.name === 'Slack').notes[0], /40 of your 45/);
   const wrong = await slackBoard(fakeSlack(), { slackToken: 'xoxb-1' }).read();
   assert.match(wrong.sources.find((s) => s.name === 'Slack').text, /starts with xoxp-/);
+});
+
+// --- Slack channels you name ------------------------------------------------
+
+const named = (channels, over = {}) => ({ slackChannels: channelList(channels), ...over });
+
+test('SLACK_CHANNELS takes names or ids, with or without #, split by commas or spaces', () => {
+  assert.deepEqual(channelList(' #Team-Ops, deals  C0123ABCD,,deals G0ABCDEF9 '), ['team-ops', 'deals', 'C0123ABCD', 'G0ABCDEF9']);
+  assert.deepEqual(channelList(''), []);
+});
+
+test('a named channel is a card when someone else posted after you, private ones included', async () => {
+  const fake = fakeSlack({
+    channels: {
+      C1: { name: 'team-ops', messages: [said('UA', 5, 'can someone look?'), said('UME', 20, 'morning')] },
+      C2: { name: 'quiet', messages: [said('UME', 5, 'shipped'), said('UA', 20, 'nice')] },
+      G1: { name: 'deals', messages: [said('UB', 3, 'numbers are in'), said('UC', 8, 'hey <@UME> sign this?'), said('UME', 30, 'ok')] },
+      C3: { name: 'not-named', messages: [said('UA', 1, 'hello')] },
+    },
+  });
+  const b = await slackBoard(fake, named('#Team-Ops, quiet, deals')).read();
+  assert.deepEqual(b.needsYou.map((c) => c.id).sort(), ['slack-C1', 'slack-G1']);
+  const deals = b.needsYou.find((c) => c.id === 'slack-G1');
+  // A mention of you leads, even when a newer post exists.
+  assert.equal(deals.name, 'Name UC mentioned you in #deals');
+  assert.equal(deals.place, 'Slack #deals');
+  assert.equal(deals.comments.length, 2);
+  assert.equal(b.needsYou.find((c) => c.id === 'slack-C1').name, 'New in #team-ops, from Name UA');
+  // An unnamed channel is never read.
+  assert.ok(!fake.calls.some((c) => c.method === 'conversations.history' && c.args.channel === 'C3'));
+});
+
+test('bots stay out of a named channel unless you name it for bots too', async () => {
+  const channels = { C1: { name: 'alerts', messages: [{ type: 'message', subtype: 'bot_message', bot_id: 'B1', ts: ts(2), text: 'deploy failed' }] } };
+  assert.equal((await slackBoard(fakeSlack({ channels }), named('alerts')).read()).needsYou.length, 0);
+  const opted = await slackBoard(fakeSlack({ channels }), named('alerts', { slackBotChannels: channelList('alerts') })).read();
+  assert.deepEqual(opted.needsYou.map((c) => c.from), ['A bot']);
+});
+
+test('a name we cannot find, or a channel we cannot read, is said on the board', async () => {
+  const fake = fakeSlack({
+    channels: { C1: { name: 'team-ops', messages: [said('UA', 5, 'there?')] }, C2: { name: 'locked', messages: [] } },
+    fail: { C2: 'not_in_channel' },
+  });
+  const b = await slackBoard(fake, named('team-ops, locked, gone')).read();
+  const notes = b.sources.find((s) => s.name === 'Slack').notes.join(' ');
+  assert.match(notes, /Slack channel #gone was not found among the channels you are in/);
+  assert.match(notes, /Slack channel #locked could not be read.*not_in_channel/);
+  assert.deepEqual(b.needsYou.map((c) => c.id), ['slack-C1']);
+});
+
+test('a token made from the old link says the channels did not load, and DMs still show', async () => {
+  const fake = fakeSlack({ chats: oneEach(1), fail: { 'channel-list': 'missing_scope' } });
+  const b = await slackBoard(fake, named('team-ops')).read();
+  assert.equal(b.needsYou.length, 1);
+  assert.match(b.sources.find((s) => s.name === 'Slack').notes.join(' '), /named Slack channels did not load.*missing a permission/);
+});
+
+test('named channels are read first, inside the 40 reads', async () => {
+  const channels = Object.fromEntries(['a', 'b', 'c'].map((n, i) => [`C${i}`, { name: n, messages: [said('UA', 5, 'hi')] }]));
+  const fake = fakeSlack({ chats: oneEach(45), channels });
+  const b = await slackBoard(fake, named('a, b, c')).read();
+  const reads = fake.calls.filter((c) => ['conversations.history', 'conversations.replies'].includes(c.method));
+  assert.equal(reads.length, 40);
+  assert.deepEqual(reads.slice(0, 3).map((c) => c.args.channel).sort(), ['C0', 'C1', 'C2']);
+  assert.match(b.sources.find((s) => s.name === 'Slack').notes.join(' '), /37 of your 45 Slack conversations were read, after 3 reads for your named channels/);
+});
+
+test('thread replies are read where you are in the thread, and the rest is counted', async () => {
+  const parent = (minutesAgo, user, more = {}) => said(user, minutesAgo, 'thread start', { reply_count: 2, latest_reply: ts(1), ...more });
+  const t1 = parent(60, 'UME');
+  const t2 = parent(61, 'UA', { text: 'thoughts <@UME>?' });
+  const t3 = parent(62, 'UA', { reply_users: ['UME'] });
+  const channels = {
+    C1: {
+      name: 'team-ops',
+      messages: [said('UME', 30, 'my latest top post'), t1, t2, t3],
+      replies: {
+        [t1.ts]: [t1, said('UB', 2, 'replied to you')],
+        [t2.ts]: [t2, said('UB', 3, 'me too'), said('UME', 2, 'on it')],
+        [t3.ts]: [t3, said('UME', 5, 'mine'), said('UME', 2, 'mine again')],
+      },
+    },
+  };
+  const b = await slackBoard(fakeSlack({ channels }), named('team-ops')).read();
+  assert.equal(b.needsYou.length, 1);
+  assert.deepEqual(b.needsYou[0].comments.map((c) => c.text), ['replied to you']);
+
+  const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`C${i}`, { name: `c${i}`, messages: [parent(60, 'UME')] }]));
+  const capped = await slackBoard(fakeSlack({ channels: many }), named(Object.values(many).map((c) => c.name).join(','))).read();
+  assert.match(capped.sources.find((s) => s.name === 'Slack').notes.join(' '), /2 Slack threads in your named channels were not read, past the limit of 10/);
+});
+
+test('a mention in a named channel is one card, not two', async () => {
+  const hit = { author_user_id: 'UK', author_name: 'Kim', channel_id: 'C1', channel_name: 'team-ops', message_ts: ts(5), content: 'hey <@UME>', is_author_bot: false, permalink: 'https://studio.slack.com/archives/C1/p1' };
+  const fake = fakeSlack({ channels: { C1: { name: 'team-ops', messages: [said('UK', 5, 'hey <@UME>')] } }, mentions: [hit] });
+  const b = await slackBoard(fake, named('team-ops', { slackMentions: true })).read();
+  assert.deepEqual(b.needsYou.map((c) => c.id), ['slack-C1']);
+});
+
+test('a post you answered in its thread leaves, and a newer reply there brings it back', async () => {
+  const q = said('USAM', 60, 'Can you send the numbers?', { reply_count: 1, latest_reply: ts(30), reply_users: ['UME'] });
+  const answered = { C1: { name: 'deals', messages: [q], replies: { [q.ts]: [q, said('UME', 30, 'Sent.')] } } };
+  assert.equal((await slackBoard(fakeSlack({ channels: answered }), named('deals')).read()).needsYou.length, 0);
+  const again = { C1: { name: 'deals', messages: [{ ...q, latest_reply: ts(5) }], replies: { [q.ts]: [q, said('UME', 30, 'Sent.'), said('USAM', 5, 'Got it, one more?')] } } };
+  const b = await slackBoard(fakeSlack({ channels: again }), named('deals')).read();
+  assert.deepEqual(b.needsYou.map((c) => c.comments[0].text), ['Got it, one more?']);
+});
+
+test('a mention in a thread you are not in, in a named channel, still shows', async () => {
+  const p = said('USAM', 90, 'Weekly thread', { reply_count: 5, latest_reply: ts(10), reply_users: ['UBOB'] });
+  const hit = { author_user_id: 'UBOB', author_name: 'Bob', channel_id: 'C1', channel_name: 'deals', message_ts: ts(10), content: '<@UME> can you approve this?', is_author_bot: false, permalink: `https://studio.slack.com/archives/C1/p1?thread_ts=${p.ts}` };
+  const b = await slackBoard(fakeSlack({ channels: { C1: { name: 'deals', messages: [said('UME', 80, 'morning'), p] } }, mentions: [hit] }), named('deals', { slackMentions: true })).read();
+  assert.deepEqual(b.needsYou.map((c) => c.name), ['Bob mentioned you']);
+});
+
+test('a bot post made of blocks or attachments is never a blank card', async () => {
+  const bot = (more) => ({ type: 'message', subtype: 'bot_message', bot_id: 'B1', ts: ts(2), text: '', ...more });
+  const channels = {
+    C1: { name: 'alerts', messages: [bot({ blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Deploy *failed* on main' } }] })] },
+    C2: { name: 'crm', messages: [bot({ attachments: [{ fallback: 'New lead: Acme' }] })] },
+    C3: { name: 'empty', messages: [bot({})] },
+  };
+  const b = await slackBoard(fakeSlack({ channels }), named('alerts, crm, empty', { slackBotChannels: channelList('alerts, crm, empty') })).read();
+  const text = Object.fromEntries(b.needsYou.map((c) => [c.place, c.comments[0].text]));
+  assert.equal(text['Slack #alerts'], 'Deploy *failed* on main');
+  assert.equal(text['Slack #crm'], 'New lead: Acme');
+  assert.equal(text['Slack #empty'], 'Posted with no text we can read. Open it in Slack.');
+});
+
+test('more than 50 posts since your last one is said on the board', async () => {
+  const busy = Array.from({ length: 50 }, (_, i) => said('UA', 5 + i, `post ${i}`));
+  const fake = fakeSlack({ channels: { C1: { name: 'busy', messages: busy } } });
+  const history = fake.fetchImpl;
+  const fetchImpl = async (url, init) => {
+    const res = await history(url, init);
+    if (!url.endsWith('conversations.history')) return res;
+    return new Response(JSON.stringify({ ...(await res.json()), has_more: true }), { status: 200 });
+  };
+  const b = await slackBoard({ fetchImpl }, named('busy')).read();
+  assert.match(b.sources.find((s) => s.name === 'Slack').notes.join(' '), /#busy has more than 50 posts in the last 14 days/);
+  // With your own post inside those 50, nothing is missed and nothing is said.
+  const mineIn = fakeSlack({ channels: { C1: { name: 'busy', messages: [...busy.slice(0, 49), said('UME', 60, 'me')] } } });
+  const quiet = await slackBoard(mineIn, named('busy')).read();
+  assert.doesNotMatch(quiet.sources.find((s) => s.name === 'Slack').notes.join(' '), /More than 50/);
 });
 
 test('mentions show until you write there, and a failed search is not silent', async () => {
@@ -1255,4 +1422,143 @@ test('a key of a kind nobody knows, used as a model name, never shows', async ()
     assert.equal(aiOf(b).where, 'Cards go to models.example.');
     assert.ok(!JSON.stringify([b, claude]).includes(secret));
   }
+});
+
+// --- Named channels: long threads, the read cap, bot mentions -----------------
+
+const thread = (user, minutesAgo, more = {}) => said(user, minutesAgo, 'thread start', { reply_count: 2, latest_reply: ts(1), ...more });
+const slackNotes = (b) => b.sources.find((s) => s.name === 'Slack').notes.join(' ');
+
+test('a thread over 50 replies is read to its newest reply, inside the cap', async () => {
+  const t = thread('UME', 300, { reply_count: 80 });
+  // 79 replies, oldest first: you answered at 120 minutes, the newest is someone else's.
+  const replies = [t, ...Array.from({ length: 78 }, (_, i) => said(i === 10 ? 'UME' : 'UA', 200 - i, `reply ${i}`)), said('UB', 2, 'the newest one')];
+  const fake = fakeSlack({ channels: { C1: { name: 'long', messages: [t], replies: { [t.ts]: replies } } } });
+  const b = await slackBoard(fake, named('long')).read();
+  assert.equal(b.needsYou.length, 1);
+  assert.equal(b.needsYou[0].comments[0].text, 'the newest one');
+  assert.equal(fake.calls.filter((c) => c.method === 'conversations.replies').length, 2);
+});
+
+test('a thread too long for the cap says so, naming the channel', async () => {
+  const t = thread('UME', 600, { reply_count: 400 });
+  const replies = [t, ...Array.from({ length: 400 }, (_, i) => said('UA', 590 - i, `reply ${i}`))];
+  const b = await slackBoard(fakeSlack({ channels: { C1: { name: 'huge', messages: [t], replies: { [t.ts]: replies } } } }), named('huge')).read();
+  assert.match(slackNotes(b), /A thread in #huge has more replies than were read, so the newest ones are not on this board/);
+});
+
+test('a reply list Slack did not send is said on the board, not skipped', async () => {
+  const t = thread('UME', 60);
+  const b = await slackBoard(fakeSlack({ channels: { C1: { name: 'deals', messages: [t], replies: { [t.ts]: 'missing' } } } }), named('deals')).read();
+  assert.match(slackNotes(b), /A thread in #deals could not be read: Slack sent an answer that could not be read/);
+});
+
+test('a channel named by name and by id is read once and is one card', async () => {
+  const fake = fakeSlack({ channels: { C0ABCDEF1: { name: 'team-ops', messages: [said('UA', 5, 'there?')] } } });
+  const b = await slackBoard(fake, named('team-ops, C0ABCDEF1')).read();
+  assert.deepEqual(b.needsYou.map((c) => c.id), ['slack-C0ABCDEF1']);
+  assert.equal(fake.calls.filter((c) => c.method === 'conversations.history').length, 1);
+});
+
+test('named channels and their threads together never pass 40 reads, and every channel is read first', async () => {
+  // 38 channels, each with a thread you are in: 38 history reads leave 2 for threads.
+  const many = Object.fromEntries(Array.from({ length: 38 }, (_, i) => {
+    const t = thread('UME', 60);
+    return [`C${i}`, { name: `c${i}`, messages: [t], replies: { [t.ts]: [t, said('UA', 2, 'reply')] } }];
+  }));
+  const fake = fakeSlack({ channels: many });
+  const b = await slackBoard(fake, named(Object.values(many).map((c) => c.name).join(','))).read();
+  const reads = fake.calls.filter((c) => ['conversations.history', 'conversations.replies'].includes(c.method));
+  assert.equal(reads.length, 40);
+  assert.equal(new Set(reads.filter((c) => c.method === 'conversations.history').map((c) => c.args.channel)).size, 38);
+  assert.match(slackNotes(b), /36 Slack threads in your named channels were not read/);
+});
+
+test('a mention of you inside a bot post is caught, even where bots are off', async () => {
+  const bot = { type: 'message', subtype: 'bot_message', bot_id: 'B1', ts: ts(3), text: 'Build report',
+    blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'user', user_id: 'UME' }, { type: 'text', text: ' your deploy failed' }] }] }] };
+  const b = await slackBoard(fakeSlack({ channels: { C1: { name: 'builds', messages: [said('UA', 10, 'newer chatter?'), bot, said('UME', 30, 'morning')] } } }), named('builds')).read();
+  assert.equal(b.needsYou.length, 1);
+  assert.equal(b.needsYou[0].name, 'A bot mentioned you in #builds');
+});
+
+test('a topic change or a pin by you is not your last reply', async () => {
+  const channels = { C1: { name: 'deals', messages: [
+    { type: 'message', subtype: 'channel_topic', user: 'UME', ts: ts(2), text: 'set the channel topic' },
+    { type: 'message', subtype: 'pinned_item', user: 'UME', ts: ts(3), text: 'pinned a message' },
+    said('UA', 10, 'can you send the deck?'),
+    said('UME', 60, 'morning'),
+  ] } };
+  const b = await slackBoard(fakeSlack({ channels }), named('deals')).read();
+  assert.deepEqual(b.needsYou.map((c) => c.comments[0].text), ['can you send the deck?']);
+});
+
+// --- Named channels: an app that posts under your own name ------------------
+
+const asMe = (minutesAgo, text, more = {}) => ({ type: 'message', user: 'UME', bot_id: 'BAPP', ts: ts(minutesAgo), text, ...more });
+
+test('in a bot channel, an app posting under your name counts, and only your own typing clears it', async () => {
+  const channels = {
+    C1: { name: 'agent-waiting', messages: [asMe(20, 'Waiting: invoice from Acme')] },
+    C2: { name: 'agent-alerts', messages: [said('UME', 5, 'looked at it'), asMe(30, 'Board stale')] },
+    C3: { name: 'agent-digest', messages: [asMe(10, 'Radar: 3 new'), asMe(40, 'Radar: 1 new')] },
+  };
+  const b = await slackBoard(fakeSlack({ channels }), named('agent-waiting, agent-alerts, agent-digest', { slackBotChannels: channelList('agent-waiting, agent-alerts, agent-digest') })).read();
+  const byPlace = Object.fromEntries(b.needsYou.map((c) => [c.place, c.comments.map((x) => x.text)]));
+  assert.deepEqual(byPlace['Slack #agent-waiting'], ['Waiting: invoice from Acme']);
+  assert.equal(byPlace['Slack #agent-alerts'], undefined); // you typed after it
+  assert.deepEqual(byPlace['Slack #agent-digest'], ['Radar: 3 new', 'Radar: 1 new']); // an app post is not yours
+});
+
+test('in a bot channel, an app reply under your name in a thread counts', async () => {
+  const top = said('USAM', 60, 'Weekly numbers', { reply_count: 1, latest_reply: ts(5), reply_users: ['UME'] });
+  const channels = { C1: { name: 'agent-digest', messages: [top], replies: { [top.ts]: [top, asMe(5, 'Scored: 7 of 10')] } } };
+  const b = await slackBoard(fakeSlack({ channels }), named('agent-digest', { slackBotChannels: ['agent-digest'] })).read();
+  assert.deepEqual(b.needsYou.map((c) => c.comments.map((x) => x.text)), [['Scored: 7 of 10', 'Weekly numbers']]);
+});
+
+test('where bots are off, posts left out only because an app posted under your name are said in one note', async () => {
+  const channels = {
+    C1: { name: 'agent-waiting', messages: [asMe(20, 'Waiting: invoice')] },
+    C2: { name: 'agent-alerts', messages: [asMe(30, 'Board stale'), asMe(50, 'Board stale')] },
+  };
+  const b = await slackBoard(fakeSlack({ channels }), named('agent-waiting, agent-alerts')).read();
+  assert.equal(b.needsYou.length, 0);
+  const notes = b.sources.find((s) => s.name === 'Slack').notes;
+  const about = notes.filter((n) => /under your name/.test(n));
+  assert.equal(about.length, 1);
+  assert.match(about[0], /3 posts/);
+  assert.match(about[0], /#agent-alerts/);
+  assert.match(about[0], /#agent-waiting/);
+  assert.match(about[0], /SLACK_BOT_CHANNELS/);
+  // In a bot channel there is nothing left out, so nothing is said.
+  const on = await slackBoard(fakeSlack({ channels }), named('agent-waiting, agent-alerts', { slackBotChannels: channelList('agent-waiting, agent-alerts') })).read();
+  assert.doesNotMatch(on.sources.find((s) => s.name === 'Slack').notes.join(' '), /under your name/);
+});
+
+test('the more-than-50 note is true when you have never posted in the channel', async () => {
+  const busy = Array.from({ length: 50 }, (_, i) => said('UA', 5 + i, `post ${i}`));
+  const fake = fakeSlack({ channels: { C1: { name: 'busy', messages: busy } } });
+  const fetchImpl = async (url, init) => {
+    const res = await fake.fetchImpl(url, init);
+    if (!url.endsWith('conversations.history')) return res;
+    return new Response(JSON.stringify({ ...(await res.json()), has_more: true }), { status: 200 });
+  };
+  const text = (await slackBoard({ fetchImpl }, named('busy')).read()).sources.find((s) => s.name === 'Slack').notes.join(' ');
+  assert.doesNotMatch(text, /your last one/);
+  assert.match(text, /#busy has more than 50 posts in the last 14 days/);
+});
+
+test('a missing permission points at User Token Scopes, not Bot', async () => {
+  const b = await slackBoard(fakeSlack({ chats: { D1: [said('UA', 5, 'hi')] }, fail: { 'conversations.history': 'missing_scope' } })).read();
+  const text = b.sources.find((s) => s.name === 'Slack').text;
+  assert.match(text, /User Token Scopes/);
+  assert.doesNotMatch(text, /under Bot Token Scopes/);
+});
+
+test('in a bot channel, a post you answered in its thread by typing still leaves', async () => {
+  const q = said('USAM', 60, 'Can you send the numbers?', { reply_count: 1, latest_reply: ts(30), reply_users: ['UME'] });
+  const channels = { C1: { name: 'deals', messages: [q], replies: { [q.ts]: [q, said('UME', 30, 'Sent.')] } } };
+  const b = await slackBoard(fakeSlack({ channels }), named('deals', { slackBotChannels: ['deals'] })).read();
+  assert.equal(b.needsYou.length, 0);
 });

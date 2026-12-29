@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { createLiveBoard, PlainError } from './lib/board.mjs';
+import { channelList } from './lib/slack.mjs';
 import { fileStore } from './lib/store.mjs';
 import { limit } from './lib/util.mjs';
 
@@ -115,6 +116,8 @@ function main() {
         clickupToken: clickup,
         slackToken: slack,
         slackMentions: /^(yes|true|1)$/i.test(env('DAILY_TRIAGE_SLACK_MENTIONS')),
+        slackChannels: channelList(env('SLACK_CHANNELS')),
+        slackBotChannels: channelList(env('SLACK_BOT_CHANNELS')),
         workspaceId: env('CLICKUP_WORKSPACE_ID'),
         claudeKey: env('ANTHROPIC_API_KEY'),
         model: env('DAILY_TRIAGE_MODEL') || 'claude-opus-5-6',
